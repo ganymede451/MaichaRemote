@@ -438,6 +438,9 @@ const TablePage = ({ navigation }) => {
       <TouchableOpacity style={styles.stopButton} onPress={() => sendCommand('S\n')}>
         <Text style={styles.stopButtonText}>STOP</Text>
       </TouchableOpacity>
+      <TouchableOpacity style={[styles.stopButton, { backgroundColor: '#FFFFFF' }]} onPress={() => sendCommand('R\n')}>
+      <Text style={[styles.stopButtonText, { color: '#666666' }]}>RETURN</Text>
+      </TouchableOpacity>
     </ScreenWrapper>
   );
 };
