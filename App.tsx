@@ -23,38 +23,12 @@ import {
 } from 'react-native-permissions';
 import BluetoothSerial from 'react-native-bluetooth-serial';
 
-// ─────────────────────────────────────────────────────────────────────────────
-// BACKGROUND IMAGE CONFIG
-// To use a background image:
-//   1. Place your image at:  assets/bg.png  (in your project root)
-//   2. Change the line below to:  const BG_IMAGE = require('./assets/bg.png');
-// Keep as null for plain black background:
 const BG_IMAGE = require('./assets/bg.png');
-// ─────────────────────────────────────────────────────────────────────────────
 
-// ─────────────────────────────────────────────────────────────────────────────
-// SETUP STEPS:
-//
-// 1. Install:
-//      yarn add react-native-permissions
-//
-// 2. android/app/src/main/AndroidManifest.xml — add inside <manifest>:
-//
-//   <uses-permission android:name="android.permission.BLUETOOTH"
-//       android:maxSdkVersion="30" />
-//   <uses-permission android:name="android.permission.BLUETOOTH_ADMIN"
-//       android:maxSdkVersion="30" />
-//   <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
-//       android:usesPermissionFlags="neverForLocation" />
-//   <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-//   <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
-//   <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"
-//       android:maxSdkVersion="30" />
-//   <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"
-//       android:maxSdkVersion="28" />
-// ─────────────────────────────────────────────────────────────────────────────
+// Target device config
+const TARGET_DEVICE_NAME = 'HC-05';
+const TARGET_DEVICE_MAC = '00:22:11:30:ED:F1';
 
-// ── Screen wrapper — uses ImageBackground only when BG_IMAGE is set ──────────
 const ScreenWrapper = ({ children }) => {
   if (BG_IMAGE) {
     return (
@@ -66,23 +40,31 @@ const ScreenWrapper = ({ children }) => {
   return <View style={styles.container}>{children}</View>;
 };
 
-// ─── Bluetooth Context ────────────────────────────────────────────────────────
 const BluetoothContext = createContext();
 
 const BluetoothProvider = ({ children }) => {
-  const [connected, setConnected]             = useState(false);
-  const [deviceName, setDeviceName]           = useState('');
-  const [pairedDevices, setPairedDevices]     = useState([]);
+  const [connected, setConnected] = useState(false);
+  const [deviceName, setDeviceName] = useState('');
+  const [pairedDevices, setPairedDevices] = useState([]);
   const [showDeviceModal, setShowDeviceModal] = useState(false);
-  const [scanning, setScanning]               = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [reconnecting, setReconnecting] = useState(false);
 
-  // ── Permissions via react-native-permissions ──────────────────────────────
+  // Auto-reconnect interval
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (!connected && !reconnecting) {
+        checkAndReconnect();
+      }
+    }, 3000); // Check every 3 seconds
+
+    return () => clearInterval(interval);
+  }, [connected, reconnecting]);
+
   const requestPermissions = async () => {
     if (Platform.OS !== 'android') return true;
 
     const apiLevel = Platform.Version;
-
-    // Choose permissions based on Android version
     const permissionsToRequest =
       apiLevel >= 31
         ? [
@@ -90,22 +72,13 @@ const BluetoothProvider = ({ children }) => {
             PERMISSIONS.ANDROID.BLUETOOTH_CONNECT,
             PERMISSIONS.ANDROID.BLUETOOTH_ADVERTISE,
           ]
-        : [
-            PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION,
-          ];
+        : [PERMISSIONS.ANDROID.ACCESS_FINE_LOCATION];
 
-    // 1. Check current status — skip dialog if already granted
     const statuses = await checkMultiple(permissionsToRequest);
-
-    const alreadyGranted = Object.values(statuses).every(
-      s => s === RESULTS.GRANTED
-    );
+    const alreadyGranted = Object.values(statuses).every(s => s === RESULTS.GRANTED);
     if (alreadyGranted) return true;
 
-    // 2. If any permission is permanently blocked, send user to Settings
-    const anyBlocked = Object.values(statuses).some(
-      s => s === RESULTS.BLOCKED
-    );
+    const anyBlocked = Object.values(statuses).some(s => s === RESULTS.BLOCKED);
     if (anyBlocked) {
       Alert.alert(
         'Permissions Blocked',
@@ -118,12 +91,8 @@ const BluetoothProvider = ({ children }) => {
       return false;
     }
 
-    // 3. Request — system dialogs fire automatically one by one
     const results = await requestMultiple(permissionsToRequest);
-
-    const allGranted = Object.values(results).every(
-      s => s === RESULTS.GRANTED
-    );
+    const allGranted = Object.values(results).every(s => s === RESULTS.GRANTED);
 
     if (!allGranted) {
       Alert.alert(
@@ -141,7 +110,37 @@ const BluetoothProvider = ({ children }) => {
     return true;
   };
 
-  // ── Fetch paired devices & open picker modal ──────────────────────────────
+  // Check and auto-reconnect to target device
+  const checkAndReconnect = async () => {
+    if (reconnecting) return;
+    
+    try {
+      setReconnecting(true);
+      const devices = await BluetoothSerial.list();
+      
+      // Find target device by name or MAC
+      const targetDevice = devices.find(
+        d => d.name === TARGET_DEVICE_NAME || d.id === TARGET_DEVICE_MAC
+      );
+
+      if (targetDevice) {
+        try {
+          await BluetoothSerial.connect(targetDevice.id);
+          setConnected(true);
+          setDeviceName(targetDevice.name || targetDevice.id);
+          console.log('Auto-reconnected to:', targetDevice.name);
+        } catch (error) {
+          console.log('Auto-reconnect failed:', error.message);
+          setConnected(false);
+        }
+      }
+    } catch (error) {
+      console.log('Check reconnect error:', error);
+    } finally {
+      setReconnecting(false);
+    }
+  };
+
   const openDeviceList = async () => {
     try {
       setScanning(true);
@@ -164,7 +163,6 @@ const BluetoothProvider = ({ children }) => {
     }
   };
 
-  // ── Connect to any chosen device ──────────────────────────────────────────
   const connectToDevice = async (device) => {
     setShowDeviceModal(false);
     try {
@@ -184,12 +182,28 @@ const BluetoothProvider = ({ children }) => {
     }
   };
 
-  // ── Auto-connect on startup ───────────────────────────────────────────────
   const autoConnect = async () => {
     try {
       const devices = await BluetoothSerial.list();
       if (devices.length === 0) return;
 
+      // Try to find and connect to target device first
+      const targetDevice = devices.find(
+        d => d.name === TARGET_DEVICE_NAME || d.id === TARGET_DEVICE_MAC
+      );
+
+      if (targetDevice) {
+        try {
+          await BluetoothSerial.connect(targetDevice.id);
+          setConnected(true);
+          setDeviceName(targetDevice.name || targetDevice.id);
+          return;
+        } catch (error) {
+          console.log('Target device connection failed:', error);
+        }
+      }
+
+      // Fallback: if only one device, connect to it
       if (devices.length === 1) {
         await BluetoothSerial.connect(devices[0].id);
         setConnected(true);
@@ -203,13 +217,12 @@ const BluetoothProvider = ({ children }) => {
     }
   };
 
-  // ── Enable Bluetooth automatically, then auto-connect ────────────────────
   const checkBluetoothEnabled = async () => {
     try {
       const enabled = await BluetoothSerial.isEnabled();
       if (!enabled) {
         try {
-          await BluetoothSerial.enable(); // Fires Android system BT enable dialog
+          await BluetoothSerial.enable();
           setTimeout(autoConnect, 1000);
         } catch (error) {
           Alert.alert(
@@ -226,16 +239,23 @@ const BluetoothProvider = ({ children }) => {
     }
   };
 
-  // ── Send command to connected device ─────────────────────────────────────
+  // Enhanced sendCommand with connection check
   const sendCommand = async (command) => {
-    if (!connected) {
-      Alert.alert('Not Connected', 'Please select a Bluetooth device first', [
-        { text: 'Select Device', onPress: openDeviceList },
-        { text: 'Cancel', style: 'cancel' },
-      ]);
-      return;
-    }
     try {
+      // Check if connected first
+      const isConnected = await BluetoothSerial.isConnected();
+      
+      if (!isConnected) {
+        setConnected(false);
+        Alert.alert('Not Connected', 'Please wait, attempting to reconnect...', [
+          { text: 'Connect Now', onPress: openDeviceList },
+          { text: 'Wait', style: 'cancel' },
+        ]);
+        // Trigger immediate reconnect attempt
+        checkAndReconnect();
+        return;
+      }
+
       await BluetoothSerial.write(command);
       console.log('Sent:', command);
     } catch (error) {
@@ -243,16 +263,15 @@ const BluetoothProvider = ({ children }) => {
       setConnected(false);
       Alert.alert(
         'Connection Lost',
-        'The connection was dropped.',
+        'The connection was dropped. Attempting to reconnect...',
         [
-          { text: 'Reconnect', onPress: openDeviceList },
+          { text: 'Reconnect Now', onPress: checkAndReconnect },
           { text: 'Cancel', style: 'cancel' },
         ]
       );
     }
   };
 
-  // ── Disconnect ────────────────────────────────────────────────────────────
   const disconnect = async () => {
     try {
       await BluetoothSerial.disconnect();
@@ -263,15 +282,15 @@ const BluetoothProvider = ({ children }) => {
     }
   };
 
-  // ── Init: permissions → enable BT → auto-connect ─────────────────────────
   useEffect(() => {
     requestPermissions().then(granted => {
       if (granted) checkBluetoothEnabled();
     });
-    return () => { disconnect(); };
+    return () => {
+      disconnect();
+    };
   }, []);
 
-  // ── Device picker modal ───────────────────────────────────────────────────
   const DeviceModal = () => (
     <Modal
       visible={showDeviceModal}
@@ -334,7 +353,7 @@ const BluetoothProvider = ({ children }) => {
 
   return (
     <BluetoothContext.Provider
-      value={{ connected, deviceName, sendCommand, openDeviceList, scanning, disconnect }}
+      value={{ connected, deviceName, sendCommand, openDeviceList, scanning, disconnect, reconnecting }}
     >
       <DeviceModal />
       {children}
@@ -344,17 +363,16 @@ const BluetoothProvider = ({ children }) => {
 
 const useBluetoothContext = () => useContext(BluetoothContext);
 
-// ─── Connection Status Strip (shown under header on every screen) ─────────────
 const StatusStrip = ({ showDisconnect = false }) => {
-  const { connected, deviceName, openDeviceList, disconnect, scanning } = useBluetoothContext();
+  const { connected, deviceName, openDeviceList, disconnect, scanning, reconnecting } = useBluetoothContext();
 
   return (
     <View style={styles.statusBar}>
-      <View style={[styles.statusDot, { backgroundColor: connected ? '#4CAF50' : '#FF5252' }]} />
+      <View style={[styles.statusDot, { backgroundColor: connected ? '#4CAF50' : reconnecting ? '#FFA500' : '#FF5252' }]} />
       <Text style={styles.statusBarText} numberOfLines={1}>
-        {scanning ? 'Scanning...' : connected ? deviceName : 'Not Connected'}
+        {scanning ? 'Scanning...' : reconnecting ? 'Reconnecting...' : connected ? deviceName : 'Not Connected'}
       </Text>
-      {scanning && <ActivityIndicator size="small" color="#FFFFFF" style={{ marginLeft: 6 }} />}
+      {(scanning || reconnecting) && <ActivityIndicator size="small" color="#FFFFFF" style={{ marginLeft: 6 }} />}
       {connected && showDisconnect && (
         <TouchableOpacity onPress={disconnect} style={styles.statusDisconnectBtn}>
           <Text style={styles.statusDisconnectText}>Disconnect</Text>
@@ -367,7 +385,7 @@ const StatusStrip = ({ showDisconnect = false }) => {
   );
 };
 
-// ─── Front Page ───────────────────────────────────────────────────────────────
+// ─── Front Page with CALIBRATE button ────────────────────────────────────────
 const FrontPage = ({ navigation }) => {
   const { sendCommand } = useBluetoothContext();
 
@@ -397,6 +415,12 @@ const FrontPage = ({ navigation }) => {
         >
           <Text style={styles.menuButtonText}>MANUAL</Text>
         </TouchableOpacity>
+        <TouchableOpacity
+          style={[styles.menuButton, styles.buttonRed]}
+          onPress={() => sendCommand('CAL2\n')}
+        >
+          <Text style={styles.menuButtonText}>CALIBRATE</Text>
+        </TouchableOpacity>
       </View>
       <TouchableOpacity style={styles.stopButton} onPress={() => sendCommand('S\n')}>
         <Text style={styles.stopButtonText}>STOP</Text>
@@ -405,12 +429,14 @@ const FrontPage = ({ navigation }) => {
   );
 };
 
-// ─── Table Page ───────────────────────────────────────────────────────────────
 const TablePage = ({ navigation }) => {
   const { sendCommand } = useBluetoothContext();
 
   useEffect(() => {
-    const h = BackHandler.addEventListener('hardwareBackPress', () => { navigation.goBack(); return true; });
+    const h = BackHandler.addEventListener('hardwareBackPress', () => {
+      navigation.goBack();
+      return true;
+    });
     return () => h.remove();
   }, []);
 
@@ -438,19 +464,24 @@ const TablePage = ({ navigation }) => {
       <TouchableOpacity style={styles.stopButton} onPress={() => sendCommand('S\n')}>
         <Text style={styles.stopButtonText}>STOP</Text>
       </TouchableOpacity>
-      <TouchableOpacity style={[styles.stopButton, { backgroundColor: '#FFFFFF' }]} onPress={() => sendCommand('R\n')}>
-      <Text style={[styles.stopButtonText, { color: '#666666' }]}>RETURN</Text>
+      <TouchableOpacity
+        style={[styles.stopButton, { backgroundColor: '#FFFFFF' }]}
+        onPress={() => sendCommand('R\n')}
+      >
+        <Text style={[styles.stopButtonText, { color: '#666666' }]}>RETURN</Text>
       </TouchableOpacity>
     </ScreenWrapper>
   );
 };
 
-// ─── Voice Page ───────────────────────────────────────────────────────────────
 const VoicePage = ({ navigation }) => {
   const { sendCommand } = useBluetoothContext();
 
   useEffect(() => {
-    const h = BackHandler.addEventListener('hardwareBackPress', () => { navigation.goBack(); return true; });
+    const h = BackHandler.addEventListener('hardwareBackPress', () => {
+      navigation.goBack();
+      return true;
+    });
     return () => h.remove();
   }, []);
 
@@ -482,12 +513,14 @@ const VoicePage = ({ navigation }) => {
   );
 };
 
-// ─── Manual Page ──────────────────────────────────────────────────────────────
 const ManualPage = ({ navigation }) => {
   const { sendCommand } = useBluetoothContext();
 
   useEffect(() => {
-    const h = BackHandler.addEventListener('hardwareBackPress', () => { navigation.goBack(); return true; });
+    const h = BackHandler.addEventListener('hardwareBackPress', () => {
+      navigation.goBack();
+      return true;
+    });
     return () => h.remove();
   }, []);
 
@@ -551,28 +584,26 @@ const ManualPage = ({ navigation }) => {
   );
 };
 
-// ─── App Root ─────────────────────────────────────────────────────────────────
 const App = () => {
   const [currentScreen, setCurrentScreen] = useState('Front');
   const navigation = {
     navigate: (screen) => setCurrentScreen(screen),
-    goBack:   ()       => setCurrentScreen('Front'),
+    goBack: () => setCurrentScreen('Front'),
   };
 
   return (
     <BluetoothProvider>
-      {currentScreen === 'Front'  && <FrontPage  navigation={navigation} />}
-      {currentScreen === 'Table'  && <TablePage  navigation={navigation} />}
-      {currentScreen === 'Voice'  && <VoicePage  navigation={navigation} />}
+      {currentScreen === 'Front' && <FrontPage navigation={navigation} />}
+      {currentScreen === 'Table' && <TablePage navigation={navigation} />}
+      {currentScreen === 'Voice' && <VoicePage navigation={navigation} />}
       {currentScreen === 'Manual' && <ManualPage navigation={navigation} />}
     </BluetoothProvider>
   );
 };
 
-// ─── Styles ───────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  container:    { flex: 1, backgroundColor: '#000000' },
-  bgOverlay:    { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)' },
+  container: { flex: 1, backgroundColor: '#000000' },
+  bgOverlay: { flex: 1, backgroundColor: 'rgba(0,0,0,0.55)' },
 
   header: {
     backgroundColor: 'rgba(136,136,136,0.9)',
@@ -581,139 +612,240 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   headerText: {
-    color: '#FFFFFF', fontSize: 20, fontWeight: 'bold',
-    flex: 1, textAlign: 'center',
+    color: '#FFFFFF',
+    fontSize: 20,
+    fontWeight: 'bold',
+    flex: 1,
+    textAlign: 'center',
   },
   backButton: {
-    color: '#FFFFFF', fontSize: 16, fontWeight: 'bold', paddingRight: 10,
+    color: '#FFFFFF',
+    fontSize: 16,
+    fontWeight: 'bold',
+    paddingRight: 10,
   },
 
   statusBar: {
     backgroundColor: 'rgba(30,30,30,0.95)',
-    flexDirection: 'row', alignItems: 'center',
-    paddingHorizontal: 14, paddingVertical: 7,
-    borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.08)',
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.08)',
   },
   statusDot: { width: 9, height: 9, borderRadius: 5, marginRight: 8 },
   statusBarText: { color: '#CCCCCC', fontSize: 13, flex: 1 },
   statusConnectBtn: {
     backgroundColor: 'rgba(181,63,63,0.85)',
-    paddingHorizontal: 10, paddingVertical: 4, borderRadius: 6, marginLeft: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
+    marginLeft: 6,
   },
   statusConnectText: { color: '#FFFFFF', fontSize: 12, fontWeight: 'bold' },
   statusDisconnectBtn: {
     backgroundColor: 'rgba(80,80,80,0.9)',
-    paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, marginLeft: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
+    marginLeft: 4,
   },
   statusDisconnectText: { color: '#FFAAAA', fontSize: 11 },
 
   content: { flex: 1, justifyContent: 'center', padding: 20 },
   menuButton: {
-    height: 100, borderRadius: 15, justifyContent: 'center', alignItems: 'center',
-    marginVertical: 15, elevation: 5,
-    shadowColor: '#000', shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3, shadowRadius: 5,
+    height: 100,
+    borderRadius: 15,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginVertical: 15,
+    elevation: 5,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
   },
   menuButtonText: {
-    color: '#FFFFFF', fontSize: 32, fontWeight: 'bold', letterSpacing: 2,
+    color: '#FFFFFF',
+    fontSize: 32,
+    fontWeight: 'bold',
+    letterSpacing: 2,
   },
-  buttonRed:  { backgroundColor: 'rgba(181,63,63,0.85)' },
+  buttonRed: { backgroundColor: 'rgba(181,63,63,0.85)' },
   buttonDark: {
     backgroundColor: 'rgba(0,0,0,0.7)',
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
   },
   stopButton: {
-    backgroundColor: '#FF0000', height: 80, justifyContent: 'center',
-    alignItems: 'center', margin: 20, borderRadius: 15, elevation: 5,
-    shadowColor: '#000', shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4, shadowRadius: 5,
+    backgroundColor: '#FF0000',
+    height: 80,
+    justifyContent: 'center',
+    alignItems: 'center',
+    margin: 20,
+    borderRadius: 15,
+    elevation: 5,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 5,
   },
   stopButtonText: {
-    color: '#FFFFFF', fontSize: 28, fontWeight: 'bold', letterSpacing: 3,
+    color: '#FFFFFF',
+    fontSize: 28,
+    fontWeight: 'bold',
+    letterSpacing: 3,
   },
 
   scrollContent: { padding: 20, paddingBottom: 120 },
   largeButton: {
-    height: 80, borderRadius: 12, justifyContent: 'center', alignItems: 'center',
-    marginVertical: 10, elevation: 4,
-    shadowColor: '#000', shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.3, shadowRadius: 4,
+    height: 80,
+    borderRadius: 12,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginVertical: 10,
+    elevation: 4,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.3,
+    shadowRadius: 4,
   },
   largeButtonText: {
-    color: '#FFFFFF', fontSize: 24, fontWeight: 'bold', letterSpacing: 1,
+    color: '#FFFFFF',
+    fontSize: 24,
+    fontWeight: 'bold',
+    letterSpacing: 1,
   },
 
   manualContent: {
-    flex: 1, justifyContent: 'center', alignItems: 'center', padding: 15,
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 15,
   },
   manualRow: {
-    flexDirection: 'row', justifyContent: 'center',
-    alignItems: 'center', marginVertical: 0, marginHorizontal:10,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginVertical: 0,
+    marginHorizontal: 10,
     width: '80%',
   },
   arrowButton: {
-    width: 120, height: 120, borderRadius: 60,
-    justifyContent: 'center', alignItems: 'center', margin: 10, elevation: 5,
-    shadowColor: '#000', shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.3, shadowRadius: 5,
+    width: 120,
+    height: 120,
+    borderRadius: 60,
+    justifyContent: 'center',
+    alignItems: 'center',
+    margin: 10,
+    elevation: 5,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 5,
   },
-  arrowText:  { color: '#FFFFFF', fontSize: 40, fontWeight: 'bold' },
+  arrowText: { color: '#FFFFFF', fontSize: 40, fontWeight: 'bold' },
   arrowLabel: { color: '#FFFFFF', fontSize: 12, fontWeight: 'bold', marginTop: 5 },
   centerStopButton: {
-    width: 130, height: 130, borderRadius: 65, backgroundColor: '#FF0000',
-    justifyContent: 'center', alignItems: 'center', margin: 10, elevation: 6,
-    shadowColor: '#000', shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.4, shadowRadius: 5,
+    width: 130,
+    height: 130,
+    borderRadius: 65,
+    backgroundColor: '#FF0000',
+    justifyContent: 'center',
+    alignItems: 'center',
+    margin: 10,
+    elevation: 6,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.4,
+    shadowRadius: 5,
   },
 
   modalOverlay: {
-    flex: 1, backgroundColor: 'rgba(0,0,0,0.75)', justifyContent: 'flex-end',
+    flex: 1,
+    backgroundColor: 'rgba(0,0,0,0.75)',
+    justifyContent: 'flex-end',
   },
   modalContainer: {
-    backgroundColor: '#1A1A1A', borderTopLeftRadius: 20, borderTopRightRadius: 20,
-    paddingBottom: 30, maxHeight: '70%',
-    borderTopWidth: 1, borderColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: '#1A1A1A',
+    borderTopLeftRadius: 20,
+    borderTopRightRadius: 20,
+    paddingBottom: 30,
+    maxHeight: '70%',
+    borderTopWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
   },
   modalHeader: {
-    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
-    padding: 20, borderBottomWidth: 1, borderBottomColor: 'rgba(255,255,255,0.08)',
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    padding: 20,
+    borderBottomWidth: 1,
+    borderBottomColor: 'rgba(255,255,255,0.08)',
   },
   modalTitle: {
-    color: '#FFFFFF', fontSize: 18, fontWeight: 'bold', letterSpacing: 1,
+    color: '#FFFFFF',
+    fontSize: 18,
+    fontWeight: 'bold',
+    letterSpacing: 1,
   },
-  modalClose:    { color: '#999999', fontSize: 18, padding: 4 },
+  modalClose: { color: '#999999', fontSize: 18, padding: 4 },
   modalSubtitle: {
-    color: '#888888', fontSize: 12, paddingHorizontal: 20,
-    paddingTop: 10, paddingBottom: 6, textTransform: 'uppercase', letterSpacing: 1,
+    color: '#888888',
+    fontSize: 12,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 6,
+    textTransform: 'uppercase',
+    letterSpacing: 1,
   },
   deviceItem: {
-    flexDirection: 'row', alignItems: 'center',
-    paddingHorizontal: 20, paddingVertical: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 20,
+    paddingVertical: 14,
   },
   deviceItemActive: { backgroundColor: 'rgba(181,63,63,0.15)' },
   deviceIcon: {
-    width: 40, height: 40, borderRadius: 20,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: 'rgba(181,63,63,0.3)',
-    justifyContent: 'center', alignItems: 'center', marginRight: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginRight: 14,
   },
   deviceIconText: { color: '#FF6B6B', fontSize: 18 },
-  deviceInfo:     { flex: 1 },
-  deviceName:     { color: '#FFFFFF', fontSize: 16, fontWeight: '600' },
+  deviceInfo: { flex: 1 },
+  deviceName: { color: '#FFFFFF', fontSize: 16, fontWeight: '600' },
   deviceId: {
-    color: '#666666', fontSize: 11, marginTop: 2,
+    color: '#666666',
+    fontSize: 11,
+    marginTop: 2,
     fontFamily: Platform.OS === 'android' ? 'monospace' : 'Courier New',
   },
   deviceConnected: { color: '#4CAF50', fontSize: 12, fontWeight: 'bold' },
   deviceSeparator: {
-    height: 1, backgroundColor: 'rgba(255,255,255,0.05)', marginLeft: 74,
+    height: 1,
+    backgroundColor: 'rgba(255,255,255,0.05)',
+    marginLeft: 74,
   },
   modalRefreshButton: {
-    marginHorizontal: 20, marginTop: 16, paddingVertical: 12, borderRadius: 10,
-    backgroundColor: 'rgba(255,255,255,0.07)', alignItems: 'center',
-    borderWidth: 1, borderColor: 'rgba(255,255,255,0.1)',
+    marginHorizontal: 20,
+    marginTop: 16,
+    paddingVertical: 12,
+    borderRadius: 10,
+    backgroundColor: 'rgba(255,255,255,0.07)',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.1)',
   },
   modalRefreshText: {
-    color: '#AAAAAA', fontSize: 14, fontWeight: '600', letterSpacing: 0.5,
+    color: '#AAAAAA',
+    fontSize: 14,
+    fontWeight: '600',
+    letterSpacing: 0.5,
   },
 });
 
